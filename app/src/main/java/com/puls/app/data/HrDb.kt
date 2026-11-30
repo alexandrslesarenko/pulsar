@@ -94,6 +94,23 @@ interface HrDao {
 
     @Query("SELECT * FROM motion WHERE ts >= :from AND ts < :to ORDER BY ts")
     fun motion(from: Long, to: Long): Flow<List<MotionSample>>
+
+    // History transfer: whole tables for export, inserts that keep existing rows for import.
+
+    @Query("SELECT * FROM profile_log ORDER BY ts")
+    suspend fun allMarks(): List<ProfileMark>
+
+    @Query("SELECT MIN(ts) FROM profile_log")
+    suspend fun firstMarkTs(): Long?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertNewMarks(marks: List<ProfileMark>): List<Long>
+
+    @Query("SELECT * FROM motion WHERE ts > :after ORDER BY ts LIMIT :limit")
+    suspend fun motionRange(after: Long, limit: Int): List<MotionSample>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertNewMotion(samples: List<MotionSample>): List<Long>
 }
 
 @Database(entities = [HrSample::class, ProfileMark::class, MotionSample::class], version = 3, exportSchema = false)

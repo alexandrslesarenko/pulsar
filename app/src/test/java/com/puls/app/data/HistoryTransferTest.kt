@@ -12,7 +12,7 @@ class HistoryTransferTest {
     private fun run(csv: String): Pair<List<HrSample>, Int> = runBlocking {
         val ok = ArrayList<HrSample>()
         var bad = 0
-        HistoryTransfer.parse(BufferedReader(StringReader(csv)), now) { if (it == null) bad++ else ok += it }
+        HistoryTransfer.parse(BufferedReader(StringReader(csv)), now, onRow = { if (it == null) bad++ else ok += it })
         ok to bad
     }
 
@@ -54,5 +54,77 @@ class HistoryTransferTest {
     @Test(expected = IllegalArgumentException::class)
     fun wrongHeader() {
         run("a,b\n1,2\n")
+    }
+    private class All {
+        val hr = ArrayList<HrSample>()
+        val marks = ArrayList<ProfileMark>()
+        val motion = ArrayList<MotionSample>()
+        var bad = 0
+    }
+
+    private fun runAll(csv: String): All = runBlocking {
+        val a = All()
+        HistoryTransfer.parse(
+            BufferedReader(StringReader(csv)), now,
+            onRow = { if (it == null) a.bad++ else a.hr += it },
+            onMark = { if (it == null) a.bad++ else a.marks += it },
+            onMotion = { if (it == null) a.bad++ else a.motion += it },
+        )
+        a
+    }
+
+    @Test
+    fun sectionsAfterHeartRate() {
+        val csv = "epoch_ms,bpm\n1789000000000,72\n" +
+            "#profile_log\nepoch_ms,profile,lo,hi,alarm\n" +
+            "1788990000000,walk,90,120,1\n1789000500000,rest,50,100,0\n" +
+            "#motion\nepoch_ms,dur_ms,steps,gps_mps\n" +
+            "1789000000000,60000,110,1.25\n1789000060000,60000,0,\n"
+        val a = runAll(csv)
+        assertEquals(listOf(HrSample(1789000000000, 72)), a.hr)
+        assertEquals(
+            listOf(ProfileMark(1788990000000, "walk", 90, 120, true), ProfileMark(1789000500000, "rest", 50, 100, false)),
+            a.marks,
+        )
+        assertEquals(
+            listOf(MotionSample(1789000000000, 60000, 110, 1.25f), MotionSample(1789000060000, 60000, 0, null)),
+            a.motion,
+        )
+        assertEquals(0, a.bad)
+    }
+
+    @Test
+    fun badSectionRowsAndUnknownSection() {
+        val csv = "epoch_ms,bpm\n" +
+            "#profile_log\nepoch_ms,profile,lo,hi,alarm\n" +
+            "1789000000000,run,90,120,1\n" + // unknown mode
+            "1789000000000,walk,90,120,yes\n" + // alarm not 0/1
+            "#motion\nepoch_ms,dur_ms,steps,gps_mps\n" +
+            "1789000000000,0,10,\n" + // zero duration
+            "1789000000000,60000,10,fast\n" + // speed not a number
+            "#future\na,b\n1,2\n" // a section of a newer version - ignored
+        val a = runAll(csv)
+        assertEquals(0, a.marks.size + a.motion.size + a.hr.size)
+        assertEquals(4, a.bad)
+    }
+
+    @Test
+    fun oldFileStillReadsWithoutSectionCallbacks() {
+        // The lambda-only call, as for a 1.2 file: sections are simply absent.
+        val (ok, bad) = run("epoch_ms,bpm\n1789000000000,72\n")
+        assertEquals(1, ok.size)
+        assertEquals(0, bad)
+    }
+
+    @Test
+    fun marksOnlyBeforeLocalLog() {
+        val m = listOf(
+            ProfileMark(100, "walk", 90, 120, true),
+            ProfileMark(200, "rest", 50, 100, true),
+            ProfileMark(300, "walk", 90, 120, true),
+        )
+        assertEquals(m, HistoryTransfer.marksToImport(m, null))
+        assertEquals(m.take(2), HistoryTransfer.marksToImport(m, 300))
+        assertEquals(emptyList<ProfileMark>(), HistoryTransfer.marksToImport(m, 50))
     }
 }

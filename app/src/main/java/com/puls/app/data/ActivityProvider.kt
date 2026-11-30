@@ -15,8 +15,11 @@ import android.net.Uri
  * content://com.puls.app.activity/minutes?from=<ms>&to=<ms>
  */
 class ActivityProvider : ContentProvider() {
-    /** No more than two weeks per request: that is all Calorie needs, and hr grows by 86 thousand rows a day. */
-    private val maxSpanMs = 15 * 24 * 3_600_000L
+    /**
+     * Calorie asks for 120 days (PulsarSource.HISTORY_DAYS) for its diary and charts; two weeks
+     * here left older days without walks. Cheap: hr is read only inside walk and workout intervals.
+     */
+    private val maxSpanMs = 130 * 24 * 3_600_000L
 
     override fun onCreate() = true
 
