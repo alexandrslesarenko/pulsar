@@ -3,6 +3,7 @@ package com.puls.app.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationManager
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -141,6 +142,12 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.puls.app.service.VoiceLang
 import android.speech.tts.TextToSpeech
 import com.puls.app.data.HistoryTransfer
+import com.puls.app.data.Move
+import com.puls.app.data.MoveStore
+import android.widget.Toast
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.puls.app.data.HrDb
 import com.puls.app.service.HrZones
 import com.puls.app.service.LiveHr
@@ -211,6 +218,11 @@ private const val HEIGHT_MIN = 120
 private const val HEIGHT_MAX = 220
 private const val SEARCH_MIN_MIN = 1
 private const val SEARCH_MAX_MIN = 10
+/** How long after an install the clipboard may hold a move link from the other phone's page. */
+private const val CLIP_WINDOW_MS = 30 * 60_000L
+/** Settings of this install only, never moved to another phone (the "puls" ones move). */
+private const val LOCAL_PREFS = "local"
+private const val CLIP_CHECKED = "clip_checked"
 
 class MainActivity : ComponentActivity() {
     private val permissions = buildList {
@@ -242,6 +254,8 @@ class MainActivity : ComponentActivity() {
     private var appLanguage by mutableStateOf("")
     /** Open settings item; null - tiles. */
     private var settingsPage by mutableStateOf<SettingsPage?>(null)
+    /** Moving to another phone: shown instead of the tabs. */
+    var move by mutableStateOf<MoveScreen?>(null)
     /** Range of the active profile for the live chart; colored even with the alarm off. */
     private var corridor by mutableStateOf<IntRange?>(null)
     /** Finger on the date wheel: page scrolling is disabled, otherwise it steals the gesture from the wheel. */
@@ -270,6 +284,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    /** After a move: access the moved settings need; what is refused is switched off, as on manual setup. */
+    private val movePermLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        stepsGranted = has(Manifest.permission.ACTIVITY_RECOGNITION)
+        locationGranted = has(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (prefs.stepsEnabled && !stepsGranted) prefs.stepsEnabled = false
+        if (prefs.gpsInTraining && !locationGranted) prefs.gpsInTraining = false
+        stepsEnabled = prefs.stepsEnabled
+        HrService.refresh(this)
+        askHealthAfterMove()
+    }
 
     private val hcLauncher = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { got ->
         if (HealthSync.PERMISSION in got) {
@@ -320,6 +345,7 @@ class MainActivity : ComponentActivity() {
         settingsPage = savedInstanceState?.getString(STATE_SETTINGS_PAGE)?.let { n -> SettingsPage.entries.firstOrNull { it.name == n } }
         granted = hasPermissions()
         if (!granted) permLauncher.launch(permissions)
+        if (savedInstanceState == null) openMoveLink(intent)
         setContent {
             val dark = when (themeMode) {
                 Prefs.THEME_LIGHT -> false
@@ -355,6 +381,100 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         autoJob?.cancel()
         super.onPause()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openMoveLink(intent)
+    }
+
+    /** pulsar://move?u=<link>: the page the camera opened on the other phone's QR code. */
+    private fun openMoveLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme != "pulsar" || data.host != "move") return
+        val url = data.getQueryParameter("u") ?: return
+        // Not twice from the same intent (the activity recreated by a language change).
+        intent.data = null
+        move = MoveScreen.Receive(url)
+    }
+
+    /**
+     * Installed from the other phone's page (or from GitHub), the app starts without the link;
+     * the page put it into the clipboard. Looked at once per install or update, and only soon
+     * after it: Android tells the user every time an app reads the clipboard.
+     */
+    private fun moveLinkFromClipboard() {
+        if (move != null) return
+        val installed = runCatching { packageManager.getPackageInfo(packageName, 0).lastUpdateTime }.getOrNull() ?: return
+        if (System.currentTimeMillis() - installed > CLIP_WINDOW_MS) return
+        val local = getSharedPreferences(LOCAL_PREFS, MODE_PRIVATE)
+        if (local.getLong(CLIP_CHECKED, 0) == installed) return
+        local.edit().putLong(CLIP_CHECKED, installed).apply()
+        val cm = getSystemService(ClipboardManager::class.java) ?: return
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return
+        val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim() ?: return
+        if (Move.parseLink(text) == null) return
+        // The key of the move has done its job there.
+        runCatching { cm.clearPrimaryClip() }
+        move = MoveScreen.Receive(text)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // The clipboard is readable only with the input focus, not yet in onResume.
+        if (hasFocus) moveLinkFromClipboard()
+    }
+
+    /** The receiving side from inside the app: scan the other phone's code with the Google scanner. */
+    fun scanMove() {
+        GmsBarcodeScanning.getClient(
+            this,
+            GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build(),
+        ).startScan()
+            .addOnSuccessListener { b ->
+                val url = b.rawValue ?: return@addOnSuccessListener
+                if (Move.parseLink(url) == null) Toast.makeText(this, R.string.move_err_not_ours, Toast.LENGTH_LONG).show()
+                else move = MoveScreen.Receive(url)
+            }
+            .addOnFailureListener { e -> Toast.makeText(this, getString(R.string.move_scan_failed, e.message ?: ""), Toast.LENGTH_LONG).show() }
+    }
+
+    fun closeMove() {
+        move = null
+    }
+
+    /**
+     * Settings from another phone may need access this phone has not given: steps, location,
+     * Health Connect. Asked at once, so the new phone does not wait for the user to find out.
+     */
+    fun askPermissionsAfterMove() {
+        val need = buildList {
+            if (prefs.stepsEnabled && !has(Manifest.permission.ACTIVITY_RECOGNITION)) add(Manifest.permission.ACTIVITY_RECOGNITION)
+            if (prefs.gpsInTraining && !has(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                add(Manifest.permission.ACCESS_FINE_LOCATION)
+                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+        }
+        if (need.isEmpty()) askHealthAfterMove() else movePermLauncher.launch(need.toTypedArray())
+    }
+
+    private fun askHealthAfterMove() {
+        if (!prefs.hcEnabled || !HealthSync.isAvailable(this)) return
+        lifecycleScope.launch {
+            if (!runCatching { HealthSync.hasPermission(this@MainActivity) }.getOrDefault(false)) {
+                hcLauncher.launch(setOf(HealthSync.PERMISSION))
+            }
+        }
+    }
+
+    /**
+     * After a move every screen state read from the settings is stale (mode, ranges, theme,
+     * sensor): recreate. A new language recreates the activity by itself.
+     */
+    fun finishMove(language: String?) {
+        move = null
+        settingsPage = null
+        if (language == null || !MoveStore.setLanguage(this, language)) recreate()
     }
 
     /** Collection is stopped but the sensor is nearby - start it ourselves, without the "Start" button. */
@@ -423,6 +543,12 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
 
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            // Before the permission and sensor screens: a fresh install opened from the other
+            // phone's page has neither yet.
+            move?.let { m ->
+                Column(Modifier.padding(16.dp)) { MoveHost(this@MainActivity, m) }
+                return@Column
+            }
             if (!granted) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(R.string.perm_needed))
@@ -965,6 +1091,7 @@ class MainActivity : ComponentActivity() {
         val count by remember { HrDb.get(ctx).dao().count() }.collectAsState(0)
         var busy by remember { mutableStateOf(false) }
         var result by remember { mutableStateOf<String?>(null) }
+        var toHealth by remember { mutableStateOf(true) }
         val exportDone = stringResource(R.string.history_exported)
         val importDone = stringResource(R.string.history_imported)
         val failed = stringResource(R.string.history_failed)
@@ -982,7 +1109,7 @@ class MainActivity : ComponentActivity() {
             if (uri == null) return@rememberLauncherForActivityResult
             busy = true
             scope.launch {
-                result = runCatching { HistoryTransfer.import(ctx, uri) }
+                result = runCatching { HistoryTransfer.import(ctx, uri, toHealth) }
                     .fold({ importDone.format(it.added, it.existing, it.skipped) }, { failed.format(it.message ?: it.javaClass.simpleName) })
                 busy = false
             }
@@ -1001,8 +1128,22 @@ class MainActivity : ComponentActivity() {
                     Text(stringResource(R.string.history_import), maxLines = 1, style = style)
                 }
             }
+            HealthCheck(toHealth) { toHealth = it }
             if (busy) Text(stringResource(R.string.history_busy), style = MaterialTheme.typography.bodySmall)
             result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+        // A card of its own under the page's one, not a second page header with a back arrow.
+        CompositionLocalProvider(LocalSettingsBack provides null) {
+            SettingsCard(stringResource(R.string.move_title), help = stringResource(R.string.move_help)) {
+                FitRow { style ->
+                    OutlinedButton(enabled = !busy, onClick = { move = MoveScreen.Send }) {
+                        Text(stringResource(R.string.move_send), maxLines = 1, style = style)
+                    }
+                    OutlinedButton(enabled = !busy, onClick = ::scanMove) {
+                        Text(stringResource(R.string.move_receive), maxLines = 1, style = style)
+                    }
+                }
+            }
         }
     }
 

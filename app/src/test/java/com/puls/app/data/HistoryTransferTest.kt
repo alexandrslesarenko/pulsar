@@ -127,4 +127,17 @@ class HistoryTransferTest {
         assertEquals(m.take(2), HistoryTransfer.marksToImport(m, 300))
         assertEquals(emptyList<ProfileMark>(), HistoryTransfer.marksToImport(m, 50))
     }
+
+    @Test
+    fun healthMarkSendsOrSkipsTheImport() {
+        // Sent: the mark goes back before the first imported row (the sync takes ts > mark).
+        assertEquals(99L, HistoryTransfer.healthMark(500, 100, 300, send = true))
+        // Imported rows all after the mark: they go anyway, the mark stays.
+        assertEquals(50L, HistoryTransfer.healthMark(50, 100, 300, send = true))
+        // Not sent: the mark goes past them.
+        assertEquals(300L, HistoryTransfer.healthMark(50, 100, 300, send = false))
+        assertEquals(500L, HistoryTransfer.healthMark(500, 100, 300, send = false))
+        // No heart rate rows: nothing changes.
+        assertEquals(500L, HistoryTransfer.healthMark(500, Long.MAX_VALUE, 0, send = true))
+    }
 }

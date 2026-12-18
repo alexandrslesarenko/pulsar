@@ -22,6 +22,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
+    <!-- Moving to a new phone: a page and the data served over the local network, phone to phone. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Moving over the old phone's hotspot: find the Wi-Fi network it is on. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Walks and workouts for Calorie: only an app signed with the same key can read them. -->
     <permission
@@ -46,6 +50,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Moving to a new phone: the page from the old phone's QR code opens the app with the link -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pulsar" android:host="move" />
             </intent-filter>
             <!-- Health Connect before Android 14: screen explaining why access is needed -->
             <intent-filter>
@@ -95,6 +106,11 @@
             android:authorities="com.puls.app.activity"
             android:exported="true"
             android:readPermission="com.puls.app.permission.READ_ACTIVITY" />
+
+        <!-- The Google Play barcode scanner module is downloaded at install time, not on the first scan. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -11,6 +11,7 @@ import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.Writer
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -40,30 +41,34 @@ object HistoryTransfer {
     const val SECTION_MOTION = "motion"
 
     suspend fun export(context: Context, uri: Uri): Int = withContext(Dispatchers.IO) {
+        val out = context.contentResolver.openOutputStream(uri) ?: error("cannot open $uri")
+        GZIPOutputStream(out).bufferedWriter().use { write(context, it) }
+    }
+
+    /** The whole history as text: also the body of a move to a new phone. Returns the heart rate rows. */
+    suspend fun write(context: Context, w: Writer): Int = withContext(Dispatchers.IO) {
         val dao = HrDb.get(context).dao()
         var total = 0
-        val out = context.contentResolver.openOutputStream(uri) ?: error("cannot open $uri")
-        GZIPOutputStream(out).bufferedWriter().use { w ->
-            w.write("epoch_ms,bpm\n")
-            var after = Long.MIN_VALUE
-            while (true) {
-                val rows = dao.range(after, Long.MAX_VALUE, CHUNK)
-                if (rows.isEmpty()) break
-                for (r in rows) w.write("${r.ts},${r.bpm}\n")
-                total += rows.size
-                after = rows.last().ts
-            }
-            w.write("#$SECTION_MARKS\nepoch_ms,profile,lo,hi,alarm\n")
-            for (m in dao.allMarks()) w.write("${m.ts},${m.profile},${m.lo},${m.hi},${if (m.alarm) 1 else 0}\n")
-            w.write("#$SECTION_MOTION\nepoch_ms,dur_ms,steps,gps_mps\n")
-            after = Long.MIN_VALUE
-            while (true) {
-                val rows = dao.motionRange(after, CHUNK)
-                if (rows.isEmpty()) break
-                for (r in rows) w.write("${r.ts},${r.durMs},${r.steps},${r.gpsMps ?: ""}\n")
-                after = rows.last().ts
-            }
+        w.write("epoch_ms,bpm\n")
+        var after = Long.MIN_VALUE
+        while (true) {
+            val rows = dao.range(after, Long.MAX_VALUE, CHUNK)
+            if (rows.isEmpty()) break
+            for (r in rows) w.write("${r.ts},${r.bpm}\n")
+            total += rows.size
+            after = rows.last().ts
         }
+        w.write("#$SECTION_MARKS\nepoch_ms,profile,lo,hi,alarm\n")
+        for (m in dao.allMarks()) w.write("${m.ts},${m.profile},${m.lo},${m.hi},${if (m.alarm) 1 else 0}\n")
+        w.write("#$SECTION_MOTION\nepoch_ms,dur_ms,steps,gps_mps\n")
+        after = Long.MIN_VALUE
+        while (true) {
+            val rows = dao.motionRange(after, CHUNK)
+            if (rows.isEmpty()) break
+            for (r in rows) w.write("${r.ts},${r.durMs},${r.steps},${r.gpsMps ?: ""}\n")
+            after = rows.last().ts
+        }
+        w.flush()
         total
     }
 
@@ -75,65 +80,101 @@ object HistoryTransfer {
     fun marksToImport(marks: List<ProfileMark>, firstLocalTs: Long?): List<ProfileMark> =
         if (firstLocalTs == null) marks else marks.filter { it.ts < firstLocalTs }
 
-    suspend fun import(context: Context, uri: Uri): ImportResult = withContext(Dispatchers.IO) {
-        val db = HrDb.get(context)
+    suspend fun import(context: Context, uri: Uri, toHealth: Boolean): ImportResult = withContext(Dispatchers.IO) {
         val input = context.contentResolver.openInputStream(uri) ?: error("cannot open $uri")
-        openText(input).use { reader ->
-            var added = 0
-            var existing = 0
-            var skipped = 0
-            var lastTs = 0L
-            var motionAdded = 0
-            val batch = ArrayList<HrSample>(CHUNK)
-            val motion = ArrayList<MotionSample>(CHUNK)
-            val marks = ArrayList<ProfileMark>()
-            suspend fun flush() {
-                if (batch.isEmpty()) return
-                val ids = db.withTransaction { db.dao().insertNew(batch) }
-                val new = ids.count { it != -1L }
-                added += new
-                existing += batch.size - new
-                batch.clear()
-            }
-            suspend fun flushMotion() {
-                if (motion.isEmpty()) return
-                motionAdded += db.withTransaction { db.dao().insertNewMotion(motion) }.count { it != -1L }
-                motion.clear()
-            }
-            // Read before inserting anything: the file's own records must not move the boundary.
-            val firstLocal = db.dao().firstMarkTs()
-            parse(
-                reader, System.currentTimeMillis() + DAY_MS,
-                onRow = { sample ->
-                    if (sample == null) {
-                        skipped++
-                    } else {
-                        batch += sample
-                        if (sample.ts > lastTs) lastTs = sample.ts
-                    }
-                    if (batch.size >= CHUNK) flush()
-                },
-                onMark = { if (it == null) skipped++ else marks += it },
-                onMotion = {
-                    if (it == null) skipped++ else motion += it
-                    if (motion.size >= CHUNK) flushMotion()
-                },
-            )
-            flush()
-            flushMotion()
-            val take = marksToImport(marks, firstLocal)
-            val marksAdded = if (take.isEmpty()) 0 else db.dao().insertNewMarks(take).count { it != -1L }
-            // The import may come from another phone: it is not sent to Health Connect.
-            if (lastTs > 0) {
-                val prefs = Prefs(context)
-                prefs.hcSyncedUntil = maxOf(prefs.hcSyncedUntil, lastTs)
-            }
-            ImportResult(added, existing, skipped, lastTs, marksAdded, motionAdded)
+        openText(input).use { read(context, it, toHealth = toHealth) }
+    }
+
+    /**
+     * Adds the history from text in the export format. replace - this phone's history is
+     * deleted first, all in one transaction, so a failure leaves it as it was.
+     */
+    suspend fun read(context: Context, reader: BufferedReader, replace: Boolean = false, toHealth: Boolean): ImportResult =
+        withContext(Dispatchers.IO) {
+            val db = HrDb.get(context)
+            if (replace) db.withTransaction { readInto(context, db, reader, true, toHealth) }
+            else readInto(context, db, reader, false, toHealth)
         }
+
+    /**
+     * The Health Connect mark after an import of [first]..[last]. Sending moves the mark back
+     * before the imported rows, and the sync sends them (re-sending a minute only overwrites
+     * it: the record id is the minute). Not sending moves it past them, as they are not ours.
+     */
+    fun healthMark(mark: Long, first: Long, last: Long, send: Boolean): Long = when {
+        last <= 0 -> mark
+        send -> minOf(mark, first - 1)
+        else -> maxOf(mark, last)
+    }
+
+    private suspend fun readInto(
+        context: Context, db: HrDb, reader: BufferedReader, replace: Boolean, toHealth: Boolean,
+    ): ImportResult {
+        if (replace) {
+            db.dao().clearHr()
+            db.dao().clearMarks()
+            db.dao().clearMotion()
+        } else if (db.dao().anyHrTs() == null) {
+            // A fresh install logs its mode at the first start; without heart rate that record
+            // colors nothing, but it would cut off the other phone's log from that moment.
+            db.dao().clearMarks()
+        }
+        var added = 0
+        var existing = 0
+        var skipped = 0
+        var lastTs = 0L
+        var firstTs = Long.MAX_VALUE
+        var motionAdded = 0
+        val batch = ArrayList<HrSample>(CHUNK)
+        val motion = ArrayList<MotionSample>(CHUNK)
+        val marks = ArrayList<ProfileMark>()
+        suspend fun flush() {
+            if (batch.isEmpty()) return
+            val ids = db.withTransaction { db.dao().insertNew(batch) }
+            val new = ids.count { it != -1L }
+            added += new
+            existing += batch.size - new
+            batch.clear()
+        }
+        suspend fun flushMotion() {
+            if (motion.isEmpty()) return
+            motionAdded += db.withTransaction { db.dao().insertNewMotion(motion) }.count { it != -1L }
+            motion.clear()
+        }
+        // Read before inserting anything: the file's own records must not move the boundary.
+        val firstLocal = db.dao().firstMarkTs()
+        parse(
+            reader, System.currentTimeMillis() + DAY_MS,
+            onRow = { sample ->
+                if (sample == null) {
+                    skipped++
+                } else {
+                    batch += sample
+                    if (sample.ts > lastTs) lastTs = sample.ts
+                    if (sample.ts < firstTs) firstTs = sample.ts
+                }
+                if (batch.size >= CHUNK) flush()
+            },
+            onMark = { if (it == null) skipped++ else marks += it },
+            onMotion = {
+                if (it == null) skipped++ else motion += it
+                if (motion.size >= CHUNK) flushMotion()
+            },
+        )
+        flush()
+        flushMotion()
+        val take = marksToImport(marks, firstLocal)
+        val marksAdded = if (take.isEmpty()) 0 else db.dao().insertNewMarks(take).count { it != -1L }
+        val prefs = Prefs(context)
+        prefs.hcSyncedUntil = healthMark(prefs.hcSyncedUntil, firstTs, lastTs, toHealth)
+        // The mode in effect here goes on from now, not the last one of the imported log
+        // (and a fresh install gets back the record cleared above).
+        runCatching { ProfileLog.record(context) }
+        return ImportResult(added, existing, skipped, lastTs, marksAdded, motionAdded)
     }
 
     /** gzip is detected by the 1f 8b signature, not by the file name: the name can get lost in transfer. */
-    private fun openText(input: InputStream): BufferedReader {
+    fun openText(input: InputStream): BufferedReader {
         val buffered = BufferedInputStream(input)
         buffered.mark(2)
         val gz = buffered.read() == 0x1f && buffered.read() == 0x8b

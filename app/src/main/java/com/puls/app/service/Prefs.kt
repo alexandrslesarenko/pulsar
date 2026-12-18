@@ -1,6 +1,8 @@
 package com.puls.app.service
 
+import android.annotation.SuppressLint
 import android.content.Context
+import com.puls.app.data.PrefsPlan
 
 class Prefs(context: Context) {
     companion object {
@@ -226,4 +228,26 @@ class Prefs(context: Context) {
     var hcSyncedUntil: Long
         get() = sp.getLong("hc_synced_until", 0)
         set(v) = sp.edit().putLong("hc_synced_until", v).apply()
+
+    /** Every setting as stored, for moving to another phone. */
+    fun all(): Map<String, Any?> = sp.all
+
+    /** Settings from another phone; commit, so they are on disk before the screen is recreated. */
+    @SuppressLint("ApplySharedPref")
+    fun apply(plan: PrefsPlan) {
+        val e = sp.edit()
+        plan.remove.forEach { e.remove(it) }
+        plan.put.forEach { (k, v) ->
+            @Suppress("UNCHECKED_CAST")
+            when (v) {
+                is String -> e.putString(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is Boolean -> e.putBoolean(k, v)
+                is Set<*> -> e.putStringSet(k, v as Set<String>)
+            }
+        }
+        e.commit()
+    }
 }

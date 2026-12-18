@@ -32,7 +32,16 @@ new versions over the old one.
 - Home screen widget, notification, Live Update / Now Bar on Android 16.
 - Writes heart rate to Health Connect (optional).
 - Export and import of the whole history (CSV in gzip): heart rate, mode log and steps, so
-  walks moved to a new phone stay walks.
+  walks moved to a new phone stay walks. The imported history can be sent to Health Connect
+  (a checkbox, on by default).
+- Moving to a new phone by QR code (Settings - Export and import - "Give"): the new phone's
+  camera opens a page served by the old phone over the local Wi-Fi; it opens Pulsar or, if
+  the app is not installed yet, downloads it from the old phone (GitHub as a fallback). No
+  Wi-Fi router needed: the new phone can join the old phone's hotspot. The history with the
+  mode log and steps, the settings, the language and the sensor move; the new phone asks
+  which parts to take and whether to add the history to its own or replace it, then asks
+  for the permissions the moved settings need. A freshly installed app picks the move up by
+  itself on the first start.
 - Light and dark theme in the wallpaper color. The app builds the color scheme itself and
   takes only the shade from the system, so the dark theme stays dark and clear on firmware
   whose own palette looks faded (One UI 9); a switch brings back the system palette as is.
@@ -42,14 +51,22 @@ new versions over the old one.
 
 ## Privacy
 
-The app has no internet permission. Heart rate history, steps and settings stay on the
-phone; they leave it only if you turn on Health Connect or export the history yourself.
+Heart rate history, steps and settings stay on the phone; they leave it only if you turn
+on Health Connect, export the history yourself or move to a new phone. The app has the
+internet permission only for that move: it goes over the local network, phone to phone,
+encrypted with AES-GCM; the key is in the QR code after "#", which browsers do not send.
+The old phone serves the data only while the QR code is on screen, at most 15 minutes.
+Pulsar itself talks to no servers; the QR scanner behind the "Receive" button is part of
+Google Play services and follows Google's rules (scanning with the camera app instead
+does not use it).
 
 ## Requirements
 
 - Android 12 (API 31) or newer; Live Update needs Android 16.
 - A Bluetooth LE heart rate sensor (Heart Rate Service 0x180D).
 - Headphones for voice messages: the app does not speak through the phone speaker.
+- Google Play services for the QR scanner when moving to a new phone (optional: the
+  camera app works too).
 
 ## Building
 

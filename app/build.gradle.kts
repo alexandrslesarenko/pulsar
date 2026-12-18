@@ -67,6 +67,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // Version name on the moving page and in the data sent to the new phone.
+        buildConfig = true
     }
     // Language list for the per-app language picker in Android 13+ settings.
     androidResources {
@@ -175,6 +177,14 @@ dependencies {
     implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("androidx.glance:glance-material3:1.1.1")
     implementation("androidx.health.connect:connect-client:1.1.0")
+    // Moving to a new phone: the QR code (the core encoder only, no camera parts) and the
+    // Google scanner on the receiving side (ready-made UI, no camera permission).
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Google services pull in an old Fragment, and activity results require 1.3+.
+    implementation("androidx.fragment:fragment-ktx:1.8.6")
 
     testImplementation("junit:junit:4.13.2")
+    // The JSON of the move header in unit tests (android.jar has only stubs).
+    testImplementation("org.json:json:20240303")
 }

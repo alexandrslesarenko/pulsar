@@ -111,7 +111,34 @@ interface HrDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertNewMotion(samples: List<MotionSample>): List<Long>
+
+    /** Any heart rate row; null - the table is empty. */
+    @Query("SELECT ts FROM hr LIMIT 1")
+    suspend fun anyHrTs(): Long?
+
+    @Query("DELETE FROM profile_log")
+    suspend fun clearMarks()
+
+    @Query("DELETE FROM hr")
+    suspend fun clearHr()
+
+    @Query("DELETE FROM motion")
+    suspend fun clearMotion()
+
+    // Moving to a new phone: what the history holds, for the receiving phone to choose.
+
+    @Query("SELECT COUNT(*) AS n, MIN(ts) AS firstTs, MAX(ts) AS lastTs FROM hr")
+    suspend fun hrSpan(): HrSpan
+
+    @Query("SELECT COUNT(*) FROM profile_log")
+    suspend fun markCount(): Int
+
+    @Query("SELECT COUNT(*) FROM motion")
+    suspend fun motionCount(): Int
 }
+
+/** Size of the heart rate history: count and the first and last ts (null - empty). */
+data class HrSpan(val n: Int, val firstTs: Long?, val lastTs: Long?)
 
 @Database(entities = [HrSample::class, ProfileMark::class, MotionSample::class], version = 3, exportSchema = false)
 abstract class HrDb : RoomDatabase() {
