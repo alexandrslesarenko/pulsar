@@ -6,7 +6,7 @@ An Android app that keeps your heart rate within a chosen range. It reads a Blue
 heart rate sensor in the background and tells you when the heart rate goes above or
 below the range: by vibration you can tell apart by touch, and by voice in the headphones.
 
-Version 1.1. A ready APK is on the [Releases](https://github.com/alexandrslesarenko/pulsar/releases)
+Version 1.4. A ready APK is on the [Releases](https://github.com/alexandrslesarenko/pulsar/releases)
 page. Since 1.1 it is signed with a release key; it installs over 1.0, which was signed with a
 development key, and keeps the history. To get updates automatically, add the repository
 URL `https://github.com/alexandrslesarenko/pulsar` to
